@@ -1,0 +1,192 @@
+\documentclass[12pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage{ctex}
+\usepackage{algorithm}
+\usepackage{algorithmicx}
+\usepackage{algpseudocode}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{geometry}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\geometry{a4paper, margin=1in}
+
+% 设置算法标题为中文
+\floatname{algorithm}{算法}
+\renewcommand{\listalgorithmname}{算法目录}
+
+% 重定义 algorithmic 命令
+\renewcommand{\algorithmicrequire}{\textbf{输入:}}
+\renewcommand{\algorithmicensure}{\textbf{输出:}}
+\renewcommand{\algorithmicfor}{\textbf{for}}
+\renewcommand{\algorithmicdo}{\textbf{do}}
+\renewcommand{\algorithmicend}{\textbf{end}}
+\renewcommand{\algorithmicif}{\textbf{if}}
+\renewcommand{\algorithmicthen}{\textbf{then}}
+\renewcommand{\algorithmicreturn}{\textbf{return}}
+
+\title{基于MAPPO的移动边缘计算任务卸载与资源分配算法}
+\author{}
+\date{}
+
+\begin{document}
+	
+	\maketitle
+	
+	\begin{algorithm}[H]
+		\caption{基于多智能体近端策略优化的边缘计算资源分配算法}
+		\label{alg:mappo_mec}
+		\begin{algorithmic}[1]
+			
+			\REQUIRE MEC节点数量 $M$，训练轮次 $E$，时隙数 $T$，训练频率 $f_{\text{train}}$，批量大小 $B_v, B_p$，价值网络训练轮数 $K_v$，策略网络训练轮数 $K_p$，折扣因子 $\gamma$，PPO裁剪系数 $\epsilon$，熵系数 $\beta$，学习率 $\alpha_v, \alpha_p$，学习率衰减因子 $\lambda$，熵系数衰减因子 $\eta$
+			
+			\ENSURE 训练完成的策略网络集合 $\{\pi_{\theta_i}\}_{i=1}^M$ 和中心化价值网络 $V_\phi$
+			
+			\STATE \textbf{初始化:}
+			\STATE 为每个MEC节点 $i \in \{1, \ldots, M\}$ 初始化策略网络 $\pi_{\theta_i}$ 及其优化器
+			\STATE 初始化中心化价值网络 $V_\phi$ 及其优化器
+			\STATE 初始化经验回放缓冲区 $\mathcal{D} \leftarrow \emptyset$
+			\STATE 初始化观测归一化器 $\mathcal{N}_{\text{obs}}$ 和奖励归一化器 $\mathcal{N}_{\text{rew}}$
+			
+			\FOR{$e = 1$ \textbf{to} $E$}
+			\STATE \textcolor{blue}{$\triangleright$ \textit{数据收集阶段}}
+			\FOR{$t = 1$ \textbf{to} $T$}
+			\FOR{$i = 1$ \textbf{to} $M$}
+			\STATE 获取MEC节点 $i$ 的观测 $\mathbf{o}_i^t = [q_i^t, w_i^t, \mathbf{p}^t]^\top$
+			\STATE \quad \textit{其中 $q_i^t$ 为计算队列长度，$w_i^t$ 为工作负载，$\mathbf{p}^t$ 为节点性能向量}
+			\STATE 对观测进行归一化: $\tilde{\mathbf{o}}_i^t \leftarrow \mathcal{N}_{\text{obs}}(\mathbf{o}_i^t)$
+			\STATE 从策略网络采样动作: $\mathbf{a}_i^t \sim \text{Dirichlet}(\boldsymbol{\alpha}_i^t)$，其中 $\boldsymbol{\alpha}_i^t = \pi_{\theta_i}(\tilde{\mathbf{o}}_i^t)$
+			\STATE 计算动作对数概率: $\ell_i^t \leftarrow \log \pi_{\theta_i}(\mathbf{a}_i^t | \tilde{\mathbf{o}}_i^t)$
+			\ENDFOR
+			\STATE 执行联合动作 $\mathbf{A}^t = (\mathbf{a}_1^t, \ldots, \mathbf{a}_M^t)$，环境转移至下一状态
+			\STATE 获取联合奖励: 
+			\STATE \quad $r^t = -\sum_{i=1}^M \left(w_1 \cdot d_i^t + w_2 \cdot e_i^t + w_3 \cdot c_i^t\right)$
+			\STATE \quad \textit{其中 $d_i^t, e_i^t, c_i^t$ 分别为延迟、能耗和费用，$w_1, w_2, w_3$ 为权重系数}
+			\STATE 对奖励进行归一化: $\tilde{r}^t \leftarrow \mathcal{N}_{\text{rew}}(r^t)$
+			\STATE 存储转移元组至缓冲区:
+			\STATE \quad $\mathcal{D} \leftarrow \mathcal{D} \cup \left\{\left(\{\tilde{\mathbf{o}}_i^t\}_{i=1}^M, \{\mathbf{a}_i^t\}_{i=1}^M, \{\ell_i^t\}_{i=1}^M, \tilde{r}^t\right)\right\}$
+			\ENDFOR
+			
+			\STATE \textcolor{blue}{$\triangleright$ \textit{策略更新阶段}}
+			\IF{$e \bmod f_{\text{train}} = 0$}
+			\STATE 从缓冲区 $\mathcal{D}$ 提取数据并计算回报: $R^t = \sum_{k=t}^T \gamma^{k-t} \tilde{r}^k$
+			\STATE 构造全局状态: $\mathbf{s}^t = \text{concat}(\{\tilde{\mathbf{o}}_i^t\}_{i=1}^M)$
+			\STATE 使用价值网络计算状态值: $\hat{V}(\mathbf{s}^t) = V_\phi(\mathbf{s}^t)$
+			\STATE 计算优势函数: $A^t = R^t - \hat{V}(\mathbf{s}^t)$
+			
+			\STATE \textcolor{blue}{$\triangleright$ \textit{更新价值网络}}
+			\FOR{$k_v = 1$ \textbf{to} $K_v$}
+			\STATE 从 $\mathcal{D}$ 随机采样小批量 $\mathcal{B}_v \subseteq \mathcal{D}$ (大小为 $B_v$)
+			\STATE 计算价值损失: $\mathcal{L}_v = \frac{1}{|\mathcal{B}_v|} \sum_{(\mathbf{s}, R) \in \mathcal{B}_v} \left(V_\phi(\mathbf{s}) - R\right)^2$
+			\STATE 梯度下降: $\phi \leftarrow \phi - \alpha_v \nabla_\phi \mathcal{L}_v$
+			\IF{使用梯度裁剪}
+			\STATE 裁剪梯度: $\|\nabla_\phi \mathcal{L}_v\| \leq C_v$
+			\ENDIF
+			\ENDFOR
+			
+			\STATE \textcolor{blue}{$\triangleright$ \textit{更新每个智能体的策略网络}}
+			\FOR{$i = 1$ \textbf{to} $M$}
+			\FOR{$k_p = 1$ \textbf{to} $K_p$}
+			\STATE 从 $\mathcal{D}$ 随机采样智能体 $i$ 的小批量 $\mathcal{B}_p^i \subseteq \mathcal{D}$ (大小为 $B_p$)
+			\STATE 初始化批量损失: $\mathcal{L}_p^i \leftarrow 0$，批量熵: $\mathcal{H}^i \leftarrow 0$
+			\FOR{\textbf{each} $(\mathbf{o}_i, \mathbf{a}_i, \ell_{\text{old}}, A) \in \mathcal{B}_p^i$}
+			\STATE 计算新策略浓度参数: $\boldsymbol{\alpha}_i = \pi_{\theta_i}(\mathbf{o}_i)$
+			\STATE 计算新策略对数概率: $\ell_{\text{new}} = \log \pi_{\theta_i}(\mathbf{a}_i | \mathbf{o}_i)$
+			\STATE 计算重要性比率: $\rho = \exp(\ell_{\text{new}} - \ell_{\text{old}})$
+			\STATE 计算裁剪目标: 
+			\STATE \quad $\mathcal{L}_i^{\text{CLIP}} = \min\left(\rho \cdot A, \text{clip}(\rho, 1-\epsilon, 1+\epsilon) \cdot A\right)$
+			\STATE 计算Dirichlet分布熵: 
+			\STATE \quad $\mathcal{H}_i = \log \frac{\Gamma(\alpha_0)}{\prod_{j=1}^{|\mathbf{a}_i|} \Gamma(\alpha_{i,j})} + (\alpha_0 - |\mathbf{a}_i|) \psi(\alpha_0) - \sum_{j=1}^{|\mathbf{a}_i|} (\alpha_{i,j} - 1) \psi(\alpha_{i,j})$
+			\STATE \quad \textit{其中 $\alpha_0 = \sum_{j=1}^{|\mathbf{a}_i|} \alpha_{i,j}$，$\Gamma(\cdot)$ 为Gamma函数，$\psi(\cdot)$ 为Digamma函数}
+			\STATE $\mathcal{L}_p^i \leftarrow \mathcal{L}_p^i + \mathcal{L}_i^{\text{CLIP}}$
+			\STATE $\mathcal{H}^i \leftarrow \mathcal{H}^i + \mathcal{H}_i$
+			\ENDFOR
+			\STATE 计算平均策略损失: $\mathcal{L}_p^i \leftarrow -\frac{1}{|\mathcal{B}_p^i|} \left(\mathcal{L}_p^i + \beta \cdot \mathcal{H}^i\right)$
+			\STATE 梯度下降: $\theta_i \leftarrow \theta_i - \alpha_p \nabla_{\theta_i} \mathcal{L}_p^i$
+			\IF{使用梯度裁剪}
+			\STATE 裁剪梯度: $\|\nabla_{\theta_i} \mathcal{L}_p^i\| \leq C_p$
+			\ENDIF
+			\ENDFOR
+			\ENDFOR
+			
+			\STATE 清空缓冲区: $\mathcal{D} \leftarrow \emptyset$
+			
+			\IF{使用学习率衰减}
+			\STATE 衰减价值网络学习率: $\alpha_v \leftarrow \max(\alpha_v \cdot \lambda, \alpha_v^{\min})$
+			\STATE 衰减策略网络学习率: $\alpha_p \leftarrow \max(\alpha_p \cdot \lambda, \alpha_p^{\min})$
+			\ENDIF
+			
+			\IF{使用熵系数衰减}
+			\STATE 衰减熵系数: $\beta \leftarrow \max(\beta \cdot \eta, \beta^{\min})$
+			\ENDIF
+			\ENDIF
+			\ENDFOR
+			
+			\RETURN 训练完成的策略网络集合 $\{\pi_{\theta_i}\}_{i=1}^M$ 和价值网络 $V_\phi$
+			
+		\end{algorithmic}
+	\end{algorithm}
+	
+	\section*{符号说明}
+	
+	\begin{table}[h]
+		\centering
+		\begin{tabular}{cl}
+			\hline
+			\textbf{符号} & \textbf{含义} \\
+			\hline
+			$M$ & MEC节点数量 \\
+			$E$ & 训练轮次总数 \\
+			$T$ & 每轮的时隙数 \\
+			$\pi_{\theta_i}$ & 第 $i$ 个智能体的策略网络，参数为 $\theta_i$ \\
+			$V_\phi$ & 中心化价值网络，参数为 $\phi$ \\
+			$\mathbf{o}_i^t$ & 时隙 $t$ 时智能体 $i$ 的观测向量 \\
+			$\mathbf{a}_i^t$ & 时隙 $t$ 时智能体 $i$ 的动作向量 \\
+			$\mathbf{s}^t$ & 时隙 $t$ 时的全局状态（所有观测的拼接） \\
+			$\boldsymbol{\alpha}_i^t$ & Dirichlet分布的浓度参数向量 \\
+			$\text{Dirichlet}(\boldsymbol{\alpha})$ & 参数为 $\boldsymbol{\alpha}$ 的狄利克雷分布 \\
+			$r^t$ & 时隙 $t$ 的联合奖励 \\
+			$R^t$ & 从时隙 $t$ 开始的累积折扣回报 \\
+			$A^t$ & 时隙 $t$ 的优势函数值 \\
+			$\gamma$ & 折扣因子 \\
+			$\epsilon$ & PPO裁剪系数 \\
+			$\beta$ & 熵正则化系数 \\
+			$\alpha_v, \alpha_p$ & 价值网络和策略网络的学习率 \\
+			$B_v, B_p$ & 价值网络和策略网络的批量大小 \\
+			$K_v, K_p$ & 价值网络和策略网络的训练轮数 \\
+			$\mathcal{D}$ & 经验回放缓冲区 \\
+			$\mathcal{N}_{\text{obs}}$ & 观测归一化器 \\
+			$\mathcal{N}_{\text{rew}}$ & 奖励归一化器 \\
+			$\rho$ & 重要性采样比率 \\
+			$\text{clip}(x, a, b)$ & 将 $x$ 裁剪到区间 $[a, b]$ \\
+			$\ell_i^t$ & 动作 $\mathbf{a}_i^t$ 的对数概率 \\
+			$q_i^t$ & 时隙 $t$ 时MEC节点 $i$ 的计算队列长度 \\
+			$w_i^t$ & 时隙 $t$ 时MEC节点 $i$ 的工作负载 \\
+			$\mathbf{p}^t$ & 时隙 $t$ 时所有节点的性能向量 \\
+			$d_i^t, e_i^t, c_i^t$ & 时隙 $t$ 时节点 $i$ 的延迟、能耗和费用 \\
+			$w_1, w_2, w_3$ & 延迟、能耗和费用的权重系数 \\
+			$\lambda$ & 学习率衰减因子 \\
+			$\eta$ & 熵系数衰减因子 \\
+			$C_v, C_p$ & 价值网络和策略网络的梯度裁剪阈值 \\
+			$\Gamma(\cdot)$ & Gamma函数 \\
+			$\psi(\cdot)$ & Digamma函数（Gamma函数对数的导数） \\
+			\hline
+		\end{tabular}
+	\end{table}
+	
+	\section*{关键技术说明}
+	
+	\subsection*{Dirichlet分布}
+	策略网络输出Dirichlet分布的浓度参数 $\boldsymbol{\alpha} = (\alpha_1, \ldots, \alpha_n)$，用于生成满足 $\sum_{j=1}^n a_j = 1$ 且 $a_j \geq 0$ 的动作向量，特别适合资源分配问题。
+	
+	\subsection*{中心化训练-分布式执行（CTDE）}
+	训练时使用全局状态 $\mathbf{s}^t$ 计算价值函数，执行时每个智能体仅依赖局部观测 $\mathbf{o}_i^t$ 做决策。
+	
+	\subsection*{优势函数}
+	使用 $A^t = R^t - V_\phi(\mathbf{s}^t)$ 减小方差，其中 $R^t$ 为Monte Carlo回报估计。
+	
+	\subsection*{PPO裁剪机制}
+	通过 $\text{clip}(\rho, 1-\epsilon, 1+\epsilon)$ 限制策略更新幅度，提高训练稳定性。
+	
+\end{document}
